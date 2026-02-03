@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <title>Rika Mailer - Dashboard</title>
+    <link href="https://cdn.jsdelivr.net/npm/tailwindcss@2.2.19/dist/tailwind.min.css" rel="stylesheet">
+</head>
+
+<body class="bg-gray-100 p-10">
+    <div class="max-w-6xl mx-auto">
+        <div class="flex justify-between items-center mb-10">
+            <h1 class="text-3xl font-bold">🚀 Rika Mailer Dashboard</h1>
+            <a href="{{ url_for('create_campaign') }}"
+                class="bg-blue-600 hover:bg-blue-700 text-white font-bold py-2 px-6 rounded shadow">+ New Campaign</a>
+        </div>
+
+        {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+        {% for category, message in messages %}
+        <div class="bg-{{ 'green-100' if category == 'success' else 'red-100' }} border-l-4 border-{{ 'green-500' if category == 'success' else 'red-500' }} text-{{ 'green-700' if category == 'success' else 'red-700' }} p-4 mb-4"
+            role="alert">
+            <p>{{ message }}</p>
+        </div>
+        {% endfor %}
+        {% endif %}
+        {% endwith %}
+
+        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            {% for c in campaigns %}
+            <div class="bg-white rounded-lg shadow-md p-6 hover:shadow-lg transition">
+                <div class="flex justify-between items-start mb-4">
+                    <h2 class="text-xl font-bold">{{ c.name }}</h2>
+                    <div class="flex items-center gap-2">
+                        <span
+                            class="bg-{{ 'green-100 text-green-800' if c.status == 'completed' else 'yellow-100 text-yellow-800' }} text-xs font-semibold px-2.5 py-0.5 rounded">
+                            {{ c.status.upper() }}
+                        </span>
+                        <form action="{{ url_for('delete_campaign', campaign_id=c.id) }}" method="POST"
+                            onsubmit="return confirm('Are you sure you want to delete this campaign?');">
+                            <button type="submit" class="text-red-500 hover:text-red-700 font-bold px-2">✕</button>
+                        </form>
+                    </div>
+                </div>
+                <p class="text-gray-500 text-sm mb-4">Created: {{ c.created_at.strftime('%Y-%m-%d') }}</p>
+
+                <div class="flex gap-2">
+                    <a href="{{ url_for('campaign_setup', campaign_id=c.id) }}"
+                        class="flex-1 bg-gray-100 hover:bg-gray-200 text-gray-800 font-semibold py-2 px-4 rounded text-center">⚙
+                        Setup</a>
+                    <a href="{{ url_for('campaign_monitor', campaign_id=c.id) }}"
+                        class="flex-1 bg-indigo-100 hover:bg-indigo-200 text-indigo-800 font-semibold py-2 px-4 rounded text-center">📺
+                        Monitor</a>
+                </div>
+            </div>
+            {% else %}
+            <div class="col-span-3 text-center py-20 text-gray-400">
+                <p class="text-xl">No campaigns found. Create one to get started!</p>
+            </div>
+            {% endfor %}
+        </div>
+    </div>
+</body>
+
+</html>

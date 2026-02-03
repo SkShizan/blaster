@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <title>Rika Mailer</title>
+    <link href="https://cdn.jsdelivr.net/npm/tailwindcss@2.2.19/dist/tailwind.min.css" rel="stylesheet">
+</head>
+
+<body class="bg-gray-100 p-10">
+    <div class="max-w-4xl mx-auto bg-white p-8 rounded shadow">
+        <h1 class="text-2xl font-bold mb-5">Rika Mailer System</h1>
+
+        <div class="flex gap-4 mb-6">
+            <div class="bg-blue-100 p-4 rounded w-1/3">SMTPs Loaded: {{ smtp_count }}</div>
+            <div class="bg-green-100 p-4 rounded w-1/3">Recipients Pending: {{ recipient_count }}</div>
+            <div class="bg-yellow-100 p-4 rounded w-1/3">Status: {{ 'Running' if status['is_running'] else 'Idle' }}
+            </div>
+        </div>
+
+        {% if status['limit_reached'] %}
+        <div class="bg-red-500 text-white p-4 rounded mb-6 text-center">
+            <strong>CRITICAL:</strong> All SMTP Daily Limits Reached!
+            <a href="{{ url_for('download_report') }}" class="underline font-bold ml-2">Download Unsent List</a>
+        </div>
+        {% endif %}
+
+        <form action="/" method="POST" enctype="multipart/form-data" class="mb-6 border-b pb-6">
+            <div class="grid grid-cols-2 gap-4">
+                <div>
+                    <label class="block font-bold">Upload SMTP List (CSV)</label>
+                    <input type="file" name="smtp_file" class="border p-2 w-full">
+                </div>
+                <div>
+                    <label class="block font-bold">Upload Recipients (CSV)</label>
+                    <input type="file" name="recipient_file" class="border p-2 w-full">
+                </div>
+            </div>
+            <button type="submit" class="mt-2 bg-gray-700 text-white px-4 py-2 rounded">Upload Lists</button>
+        </form>
+
+        <form action="/send_campaign" method="POST">
+            <label class="block font-bold">Subject</label>
+            <input type="text" name="subject" class="w-full border p-2 mb-4" required>
+
+            <label class="block font-bold">HTML Body</label>
+            <textarea id="htmlInput" name="html_body" oninput="updatePreview()" class="w-full h-32 border p-2 mb-4"
+                required></textarea>
+
+            <label class="block font-bold">Preview</label>
+            <iframe id="previewFrame" class="w-full h-40 border bg-gray-50 mb-4"></iframe>
+
+            <div class="flex gap-4">
+                <button type="submit"
+                    class="bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 px-6 rounded w-2/3">
+                    START CAMPAIGN
+                </button>
+                <a href="{{ url_for('console') }}"
+                    class="bg-gray-800 hover:bg-gray-900 text-white font-bold py-3 px-6 rounded w-1/3 text-center flex items-center justify-center">
+                    View Live Console
+                </a>
+            </div>
+        </form>
+    </div>
+
+    <script>
+        function updatePreview() {
+            var input = document.getElementById('htmlInput').value;
+            var frame = document.getElementById('previewFrame');
+            var doc = frame.contentDocument || frame.contentWindow.document;
+            doc.open();
+            doc.write(input);
+            doc.close();
+        }
+    </script>
+</body>
+
+</html>

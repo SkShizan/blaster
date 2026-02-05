@@ -11,7 +11,7 @@
             font-family: 'Consolas', 'Monaco', 'Courier New', monospace;
             padding: 20px;
             border-radius: 8px;
-            height: 80vh;
+            height: 70vh; /* Reduced height to make room for controls */
             overflow-y: auto;
             white-space: pre-wrap;
         }
@@ -24,17 +24,13 @@
             color: #ff7b72;
         }
 
-        /* Red for error */
         .log-success {
             color: #3fb950;
         }
 
-        /* Green for success */
         .log-rotate {
             color: #d2a8ff;
         }
-
-        /* Purple for rotate */
     </style>
 </head>
 
@@ -43,9 +39,26 @@
     <div class="max-w-6xl mx-auto">
         <div class="flex justify-between items-center mb-4 text-white">
             <h1 class="text-2xl font-bold">📡 Live Campaign Console</h1>
-            <div>
+            <div class="flex gap-2">
+                <div id="control-buttons">
+                    {% if campaign.status == 'running' %}
+                    <form action="{{ url_for('pause_campaign', campaign_id=campaign.id) }}" method="POST" class="inline">
+                        <button type="submit" class="bg-yellow-600 hover:bg-yellow-700 text-white px-4 py-2 rounded">
+                            ⏸ Pause
+                        </button>
+                    </form>
+                    {% elif campaign.status == 'paused' %}
+                    <form action="{{ url_for('run_campaign', campaign_id=campaign.id) }}" method="POST" class="inline">
+                        <input type="hidden" name="subject" value="Resuming..."> 
+                        <button type="submit" class="bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded">
+                            🚀 Resume
+                        </button>
+                    </form>
+                    {% endif %}
+                </div>
+
                 <a href="{{ url_for('campaign_setup', campaign_id=campaign.id) }}"
-                    class="bg-gray-700 hover:bg-gray-600 text-white px-4 py-2 rounded mr-2">Back to Setup</a>
+                    class="bg-gray-700 hover:bg-gray-600 text-white px-4 py-2 rounded">Back to Setup</a>
                 <button onclick="clearLogs()" class="bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded">Clear
                     Console</button>
             </div>
@@ -70,9 +83,6 @@
                 const response = await fetch('/get_logs');
                 const logs = await response.json();
 
-                // Simple render: clear and redraw (efficient enough for text)
-                // In a production app complexity 10, we'd only append new ones, 
-                // but for complexity 5, full redraw ensures sync.
                 let html = '';
                 logs.forEach(line => {
                     let cssClass = 'text-gray-300';
@@ -84,8 +94,6 @@
                 });
 
                 logsContainer.innerHTML = html;
-
-                // Auto-scroll
                 terminal.scrollTop = terminal.scrollHeight;
 
             } catch (err) {
@@ -100,7 +108,6 @@
                 .then(() => fetchLogs());
         }
 
-        // Start polling
         fetchLogs();
     </script>
 </body>

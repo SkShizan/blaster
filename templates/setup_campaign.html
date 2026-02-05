@@ -30,53 +30,59 @@
         <div class="flex gap-4 mb-6">
             <div class="bg-blue-100 p-4 rounded w-1/3">SMTPs: {{ smtp_count }}</div>
             <div class="bg-green-100 p-4 rounded w-1/3">Recipients: {{ recipient_count }}</div>
-            <div class="bg-yellow-100 p-4 rounded w-1/3">Status: {{ 'Running' if status['is_running'] else 'Idle' }}
+            <div class="bg-yellow-100 p-4 rounded w-1/3">Status: {{ 'Running' if status['is_running'] else 'Idle/Paused' }}
             </div>
         </div>
 
-        <!-- UPLOAD SECTION -->
         <form action="{{ url_for('upload_files', campaign_id=campaign.id) }}" method="POST"
             enctype="multipart/form-data" class="mb-6 border-b pb-6">
             <div class="grid grid-cols-2 gap-4">
                 <div>
                     <label class="block font-bold">1. SMTP List (CSV)</label>
-                    <input type="file" name="smtp_file" class="border p-2 w-full">
+                    <input type="file" name="smtp_file" class="border p-2 w-full" {% if status['is_running'] %}disabled{% endif %}>
                 </div>
                 <div>
                     <label class="block font-bold">2. Recipients (CSV)</label>
-                    <input type="file" name="recipient_file" class="border p-2 w-full">
+                    <input type="file" name="recipient_file" class="border p-2 w-full" {% if status['is_running'] %}disabled{% endif %}>
                 </div>
             </div>
-            <button type="submit" class="mt-4 bg-gray-700 hover:bg-gray-800 text-white px-4 py-2 rounded w-full">Upload
-                Files</button>
+            <button type="submit" class="mt-4 bg-gray-700 hover:bg-gray-800 text-white px-4 py-2 rounded w-full {% if status['is_running'] %}opacity-50 cursor-not-allowed{% endif %}" {% if status['is_running'] %}disabled{% endif %}>
+                Upload Files
+            </button>
         </form>
 
-        <!-- SENDING SECTION -->
         <form action="{{ url_for('run_campaign', campaign_id=campaign.id) }}" method="POST">
-            <label class="block font-bold">Sender Name</label>
-            <input type="text" name="sender_name" placeholder="e.g. My Agency" class="w-full border p-2 mb-4">
+            <label class="block font-bold">Sender Name (Display Only)</label>
+            <input type="text" name="sender_name" value="Paypal" readonly class="w-full border p-2 mb-4 bg-gray-100 cursor-not-allowed">
 
             <label class="block font-bold">Subject</label>
-            <input type="text" name="subject" class="w-full border p-2 mb-4" required>
+            <input type="text" name="subject" class="w-full border p-2 mb-4" required {% if status['is_running'] %}readonly{% endif %}>
 
             <label class="block font-bold">HTML Body</label>
             <textarea id="htmlInput" name="html_body" oninput="updatePreview()" class="w-full h-32 border p-2 mb-4"
-                required></textarea>
+                required {% if status['is_running'] %}readonly{% endif %}></textarea>
 
             <label class="block font-bold">Preview</label>
             <iframe id="previewFrame" class="w-full h-40 border bg-gray-50 mb-4"></iframe>
 
             <div class="flex gap-4">
-                <button type="submit"
-                    class="bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 px-6 rounded w-2/3">
-                    🚀 START CAMPAIGN
-                </button>
-                <a href="{{ url_for('campaign_monitor', campaign_id=campaign.id) }}"
-                    class="bg-gray-800 hover:bg-gray-900 text-white font-bold py-3 px-6 rounded w-1/3 text-center flex items-center justify-center">
-                    View Live Console
-                </a>
+                {% if status['is_running'] %}
+                    <button form="pauseForm" type="submit" class="bg-yellow-600 hover:bg-yellow-700 text-white font-bold py-3 px-6 rounded w-full">
+                        ⏸ PAUSE CAMPAIGN
+                    </button>
+                {% else %}
+                    <button type="submit" class="bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 px-6 rounded w-2/3">
+                        {{ '🚀 RESUME CAMPAIGN' if campaign.status == 'paused' else '🚀 START CAMPAIGN' }}
+                    </button>
+                    <a href="{{ url_for('campaign_monitor', campaign_id=campaign.id) }}"
+                        class="bg-gray-800 hover:bg-gray-900 text-white font-bold py-3 px-6 rounded w-1/3 text-center flex items-center justify-center">
+                        View Console
+                    </a>
+                {% endif %}
             </div>
         </form>
+
+        <form id="pauseForm" action="{{ url_for('pause_campaign', campaign_id=campaign.id) }}" method="POST" style="display:none;"></form>
     </div>
 
     <script>
@@ -88,6 +94,8 @@
             doc.write(input);
             doc.close();
         }
+        // Initialize preview on load
+        updatePreview();
     </script>
 </body>
 

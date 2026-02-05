@@ -8,44 +8,18 @@ from models import db, SMTPAccount, Recipient, CampaignLog
 from datetime import date
 from utils import log
 
-def get_available_smtp(campaign_id):
-    """
-    Finds an SMTP account that hasn't reached its daily limit for the specific campaign.
-    """
-    # Get all active accounts for this campaign
-    accounts = SMTPAccount.query.filter_by(campaign_id=campaign_id, status='active').order_by(SMTPAccount.id).all()
-    today = date.today()
-    
-    for acc in accounts:
-        # Check for day reset
-        if acc.last_reset != today:
-            log(f" [RESET] New day detected for {acc.email}. Resetting quota.")
-            acc.sent_today = 0
-            acc.last_reset = today
-            db.session.add(acc) 
-            
-        # Check limit
-        if acc.sent_today < acc.daily_limit:
-            db.session.commit() 
-            return acc
-            
-    db.session.commit()
-    return None
-
 def create_smtp_connection(account):
     """Establishes connection with verbose logging."""
-    # CLEAN DATA ON THE FLY just in case DB has dirty data
     host = account.host.replace('\xa0', '').strip()
     email = account.email.replace('\xa0', '').strip()
     password = account.password.replace('\xa0', '').strip()
     
     log(f" [CONNECT] Attempting to connect to {host} as {email}...")
     try:
-        server = smtplib.SMTP(host, account.port)
+        server = smtplib.SMTP(host, account.port, timeout=10)
         server.starttls()
         server.login(email, password)
         
-        # Reset error count on success
         if account.error_count > 0:
             account.error_count = 0
             db.session.commit()
@@ -55,142 +29,122 @@ def create_smtp_connection(account):
 
     except Exception as e:
         log(f" [ERROR] Connection Failed for {account.email}: {e}")
-        
         account.error_count += 1
         if account.error_count >= 3:
             account.status = 'disabled'
             log(f" [DISABLE] SMTP {account.email} has been DISABLED (3 strikes).")
-            
         db.session.commit()
         return None
 
-def send_bulk_campaign(campaign_id, subject, html_body, status_tracker, sender_name=None):
+def send_bulk_campaign(campaign_id, subject, html_body, status_tracker):
+    # REMOVED sender_name parameter to prevent any override
     log(f"--- CAMPAIGN {campaign_id} ENGINE STARTED ---")
     
-    # Filter recipients by campaign_id
+    # Refresh recipients and SMTPs to support resuming with changes
     recipients = Recipient.query.filter_by(campaign_id=campaign_id, status='pending').all()
     total_recipients = len(recipients)
-    log(f" [INFO] Found {total_recipients} pending recipients for Campaign {campaign_id}.")
     
-    current_server = None
-    current_account = None
+    accounts = SMTPAccount.query.filter_by(campaign_id=campaign_id, status='active').order_by(SMTPAccount.id).all()
+    
+    if not accounts:
+        log(" [CRITICAL] No active SMTP accounts found!")
+        status_tracker['limit_reached'] = True
+        return "NO_ACCOUNTS"
 
-    # Use a while loop index so we can control when to advance to the next person
+    log(f" [INFO] Found {total_recipients} pending recipients and {len(accounts)} SMTPs.")
+    
     idx = 0
-    person_retries = 0
-    MAX_RETRIES = 3  # Max times to retry a single person if SMTPs keep failing
+    smtp_idx = 0  # Round-robin pointer
 
     while idx < total_recipients:
-        person = recipients[idx]
-        
-        # 1. Check stop signal
+        # Check for pause signal
         if not status_tracker.get('is_running', True):
-            log(" [STOP] Campaign manually stopped by user.")
+            log(" [STOP] Campaign manually stopped or paused.")
             break
 
-        # 2. Manage SMTP Rotation (Ensure we have a valid server)
-        # If we don't have a server, or the current one is maxed out, get a new one.
-        if not current_server or (current_account and current_account.sent_today >= current_account.daily_limit):
+        person = recipients[idx]
+        found_usable_smtp = False
+        smtp_search_start = smtp_idx
+        
+        # 1. FIND NEXT SMTP IN ROTATION
+        while True:
+            current_account = accounts[smtp_idx % len(accounts)]
             
-            # Close old connection if it exists
-            if current_server:
-                log(f" [ROTATE] Closing connection for {current_account.email}...")
-                try: current_server.quit() 
-                except: pass
-                current_server = None
+            # Daily Reset Check
+            today = date.today()
+            if current_account.last_reset != today:
+                current_account.sent_today = 0
+                current_account.last_reset = today
+                db.session.commit()
 
-            # Get new account for this campaign
-            current_account = get_available_smtp(campaign_id)
+            # Verify Limit
+            if current_account.status == 'active' and current_account.sent_today < current_account.daily_limit:
+                found_usable_smtp = True
+                break
             
-            if not current_account:
-                log(" [CRITICAL] All SMTP limits reached or no active accounts!")
-                status_tracker['limit_reached'] = True
-                return "LIMIT_REACHED"
-            
-            # Connect
-            current_server = create_smtp_connection(current_account)
-            
-            if not current_server:
-                status_tracker['failed'] += 1
-                current_account = None 
-                # CRITICAL FIX: Do NOT increment 'idx'. 
-                # We simply 'continue' the loop, which tries to get the next available SMTP 
-                # for the SAME recipient.
-                continue 
+            # Skip this SMTP and move to next
+            smtp_idx += 1
+            if (smtp_idx % len(accounts)) == (smtp_search_start % len(accounts)):
+                break
+        
+        if not found_usable_smtp:
+            log(" [CRITICAL] All SMTP limits reached or accounts disabled!")
+            status_tracker['limit_reached'] = True
+            return "LIMIT_REACHED"
 
-        # 3. Send the Email
+        # 2. ATTEMPT SEND
         log(f" [{idx + 1}/{total_recipients}] Sending to {person.email} via {current_account.email}...")
         
+        server = create_smtp_connection(current_account)
+        if not server:
+            # SMTP connection failed - move pointer, retry SAME person
+            smtp_idx += 1
+            status_tracker['failed'] += 1
+            continue
+
         try:
             msg = MIMEMultipart()
             
-            # --- CUSTOM NAME FIX ---
-            if not sender_name:
-                sender_name = "Lead Scraper" # Default name if none provided
+            # --- STRICT HARDCODED BRANDING ---
+            # Forced to "Paypal" inside the loop so it cannot be changed on resume
+            forced_name = "Paypal"
+            clean_email = current_account.email.replace('\xa0', '').strip()
             
-            clean_name = sender_name.replace('\xa0', ' ').strip()
-            msg['From'] = formataddr((clean_name, current_account.email))
-            # -----------------------
-
-            msg['To'] = person.email
+            msg['From'] = formataddr((forced_name, clean_email))
+            msg['To'] = person.email.strip()
             msg['Subject'] = subject
             
-            # Anti-Spam Headers
-            msg.add_header('List-Unsubscribe', f'<mailto:{current_account.email}?subject=Unsubscribe>')
+            msg.add_header('List-Unsubscribe', f'<mailto:{clean_email}?subject=Unsubscribe>')
             msg.add_header('Precedence', 'bulk')
-            
             msg.attach(MIMEText(html_body, 'html'))
 
-            current_server.sendmail(current_account.email, person.email, msg.as_string())
+            server.sendmail(clean_email, person.email.strip(), msg.as_string())
+            server.quit()
 
             # Success
-            log(f" [OK] Sent to {person.email}.")
+            log(f" [OK] Sent to {person.email} [Sender: {forced_name}]")
             current_account.sent_today += 1
             person.status = 'sent'
             
-            log_entry = CampaignLog(recipient=person.email, smtp_used=current_account.email, status='success')
+            log_entry = CampaignLog(recipient=person.email, smtp_used=clean_email, status='success')
             db.session.add(log_entry)
             db.session.commit()
             
             status_tracker['sent'] += 1
             
-            # Reset retry counter and move to NEXT person
-            person_retries = 0
+            # PROGRESS BOTH
             idx += 1
-            time.sleep(1) # Polite delay
+            smtp_idx += 1
+            time.sleep(1) 
 
         except Exception as e:
-            # Failure handling
             log(f" [FAIL] Error sending to {person.email}: {str(e)}")
-            
-            # Force Reconnect (Assume SMTP is dead)
-            try: current_server.quit() 
+            try: server.close()
             except: pass
-            current_server = None
-            current_account = None
             
-            # Increment Retry Count for this person
-            person_retries += 1
-            
-            if person_retries >= MAX_RETRIES:
-                log(f" [GIVE UP] Failed {MAX_RETRIES} times for {person.email}. Marking as failed.")
-                person.status = 'failed'
-                
-                log_entry = CampaignLog(recipient=person.email, smtp_used="Multiple", status='failed', error_message=str(e))
-                db.session.add(log_entry)
-                db.session.commit()
-                
-                status_tracker['failed'] += 1
-                # Give up, move to NEXT person
-                person_retries = 0
-                idx += 1
-            else:
-                log(f" [RETRY] Will retry {person.email} with a new server...")
-                # Do NOT increment idx. Loop continues, finds new server, retries same person.
-
-    if current_server:
-        try: current_server.quit() 
-        except: pass
+            # Send failed - move pointer, retry SAME person with next SMTP
+            smtp_idx += 1
+            status_tracker['failed'] += 1
 
     log(f"--- CAMPAIGN {campaign_id} FINISHED ---")
     return "COMPLETED"

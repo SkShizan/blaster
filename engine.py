@@ -1,150 +1,156 @@
-# engine.py (Verbose Version)
 import smtplib
 import time
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from email.utils import formataddr
 from models import db, SMTPAccount, Recipient, CampaignLog
 from datetime import date
 from utils import log
+from flask import current_app
+
+# --- CONFIGURATION ---
+MAX_WORKERS = 20  # Runs 20 emails in parallel (Adjust up to 50 if needed)
+DB_LOCK = threading.Lock() # Prevents database crashes during high-speed sending
 
 def create_smtp_connection(account):
-    """Establishes connection with verbose logging."""
+    """Establishes connection."""
     host = account.host.replace('\xa0', '').strip()
     email = account.email.replace('\xa0', '').strip()
     password = account.password.replace('\xa0', '').strip()
     
-    log(f" [CONNECT] Attempting to connect to {host} as {email}...")
     try:
+        # Lower timeout for speed
         server = smtplib.SMTP(host, account.port, timeout=10)
         server.starttls()
         server.login(email, password)
-        
-        if account.error_count > 0:
-            account.error_count = 0
-            db.session.commit()
-            
-        log(f" [SUCCESS] Connected to {account.email}")
         return server
-
     except Exception as e:
-        log(f" [ERROR] Connection Failed for {account.email}: {e}")
-        account.error_count += 1
-        if account.error_count >= 3:
-            account.status = 'disabled'
-            log(f" [DISABLE] SMTP {account.email} has been DISABLED (3 strikes).")
-        db.session.commit()
+        with DB_LOCK:
+            log(f" [ERROR] Connection Failed for {email}: {e}")
         return None
 
+def send_single_email(app_context, campaign_id, person_email, subject, html_body, account_data, status_tracker):
+    """
+    Worker function to send a SINGLE email. 
+    Running inside a thread, so it needs its own app context and DB lock.
+    """
+    host = account_data['host']
+    user = account_data['email']
+    password = account_data['password']
+    port = account_data['port']
+    
+    # --- SENDGRID CONFIGURATION (CHANGE THESE) ---
+    forced_name = "Paypal"  # <--- REPLACE WITH YOUR NAME
+    verified_sender = "contact@yourdomain.com" # <--- REPLACE WITH YOUR VERIFIED SENDGRID EMAIL
+    
+    # Logic: If using SendGrid/API Key, use the verified sender. Otherwise, use the login email.
+    if "apikey" in user or "sendgrid" in host:
+        from_addr = formataddr((forced_name, verified_sender))
+    else:
+        from_addr = formataddr((forced_name, user))
+
+    try:
+        # 1. Connect (New connection per thread)
+        server = smtplib.SMTP(host, port, timeout=10)
+        server.starttls()
+        server.login(user, password)
+        
+        # 2. Prepare Message
+        msg = MIMEMultipart()
+        msg['From'] = from_addr
+        msg['To'] = person_email
+        msg['Subject'] = subject
+        msg.add_header('List-Unsubscribe', f'<mailto:{verified_sender}?subject=Unsubscribe>')
+        msg.add_header('Precedence', 'bulk')
+        msg.attach(MIMEText(html_body, 'html'))
+        
+        # 3. Send
+        server.sendmail(user, person_email, msg.as_string())
+        server.quit()
+
+        # 4. Success - Update DB safely
+        with DB_LOCK:
+            with app_context:
+                status_tracker['sent'] += 1
+                log(f" [OK] Sent to {person_email}")
+                
+                # Log to DB
+                log_entry = CampaignLog(recipient=person_email, smtp_used=user, status='success')
+                db.session.add(log_entry)
+                
+                # Mark recipient as sent
+                # Note: For maximum speed, we query by ID or email. 
+                # This small query is fast enough inside the lock.
+                recip = Recipient.query.filter_by(campaign_id=campaign_id, email=person_email).first()
+                if recip:
+                    recip.status = 'sent'
+                
+                db.session.commit()
+
+    except Exception as e:
+        with DB_LOCK:
+            status_tracker['failed'] += 1
+            log(f" [FAIL] Error sending to {person_email}: {str(e)}")
+
 def send_bulk_campaign(campaign_id, subject, html_body, status_tracker):
-    # REMOVED sender_name parameter to prevent any override
-    log(f"--- CAMPAIGN {campaign_id} ENGINE STARTED ---")
+    log(f"--- CAMPAIGN {campaign_id} HIGH-SPEED ENGINE STARTED ---")
     
-    # Refresh recipients and SMTPs to support resuming with changes
+    # 1. Fetch Resources
     recipients = Recipient.query.filter_by(campaign_id=campaign_id, status='pending').all()
-    total_recipients = len(recipients)
+    # Convert recipients to list of strings to avoid DB detachment issues in threads
+    recipient_emails = [r.email for r in recipients]
     
-    accounts = SMTPAccount.query.filter_by(campaign_id=campaign_id, status='active').order_by(SMTPAccount.id).all()
+    smtp_accounts = SMTPAccount.query.filter_by(campaign_id=campaign_id, status='active').all()
     
-    if not accounts:
+    if not smtp_accounts:
         log(" [CRITICAL] No active SMTP accounts found!")
         status_tracker['limit_reached'] = True
         return "NO_ACCOUNTS"
-
-    log(f" [INFO] Found {total_recipients} pending recipients and {len(accounts)} SMTPs.")
     
-    idx = 0
-    smtp_idx = 0  # Round-robin pointer
+    # Convert SMTPs to dictionaries for thread safety
+    smtp_list = []
+    for acc in smtp_accounts:
+        smtp_list.append({
+            'host': acc.host,
+            'port': acc.port,
+            'email': acc.email,
+            'password': acc.password
+        })
 
-    while idx < total_recipients:
-        # Check for pause signal
-        if not status_tracker.get('is_running', True):
-            log(" [STOP] Campaign manually stopped or paused.")
-            break
+    total = len(recipient_emails)
+    log(f" [INFO] Targeting {total} recipients with {MAX_WORKERS} threads.")
 
-        person = recipients[idx]
-        found_usable_smtp = False
-        smtp_search_start = smtp_idx
+    # 2. Capture App Context (Crucial for Flask-SQLAlchemy in threads)
+    app = current_app._get_current_object()
+    app_ctx = app.app_context()
+
+    # 3. Start Thread Pool
+    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+        smtp_cycle = 0 # Round robin index
         
-        # 1. FIND NEXT SMTP IN ROTATION
-        while True:
-            current_account = accounts[smtp_idx % len(accounts)]
-            
-            # Daily Reset Check
-            today = date.today()
-            if current_account.last_reset != today:
-                current_account.sent_today = 0
-                current_account.last_reset = today
-                db.session.commit()
-
-            # Verify Limit
-            if current_account.status == 'active' and current_account.sent_today < current_account.daily_limit:
-                found_usable_smtp = True
+        for email in recipient_emails:
+            # Check stop signal (Checked before submitting each task)
+            if not status_tracker.get('is_running', True):
+                log(" [STOP] Campaign Paused.")
                 break
+                
+            # Pick SMTP Account (Round Robin)
+            current_smtp = smtp_list[smtp_cycle % len(smtp_list)]
+            smtp_cycle += 1
             
-            # Skip this SMTP and move to next
-            smtp_idx += 1
-            if (smtp_idx % len(accounts)) == (smtp_search_start % len(accounts)):
-                break
-        
-        if not found_usable_smtp:
-            log(" [CRITICAL] All SMTP limits reached or accounts disabled!")
-            status_tracker['limit_reached'] = True
-            return "LIMIT_REACHED"
-
-        # 2. ATTEMPT SEND
-        log(f" [{idx + 1}/{total_recipients}] Sending to {person.email} via {current_account.email}...")
-        
-        server = create_smtp_connection(current_account)
-        if not server:
-            # SMTP connection failed - move pointer, retry SAME person
-            smtp_idx += 1
-            status_tracker['failed'] += 1
-            continue
-
-        try:
-            msg = MIMEMultipart()
-            
-            # --- STRICT HARDCODED BRANDING ---
-            # Forced to "Paypal" inside the loop so it cannot be changed on resume
-            forced_name = "Paypal"
-            clean_email = current_account.email.replace('\xa0', '').strip()
-            
-            msg['From'] = formataddr((forced_name, clean_email))
-            msg['To'] = person.email.strip()
-            msg['Subject'] = subject
-            
-            msg.add_header('List-Unsubscribe', f'<mailto:{clean_email}?subject=Unsubscribe>')
-            msg.add_header('Precedence', 'bulk')
-            msg.attach(MIMEText(html_body, 'html'))
-
-            server.sendmail(clean_email, person.email.strip(), msg.as_string())
-            server.quit()
-
-            # Success
-            log(f" [OK] Sent to {person.email} [Sender: {forced_name}]")
-            current_account.sent_today += 1
-            person.status = 'sent'
-            
-            log_entry = CampaignLog(recipient=person.email, smtp_used=clean_email, status='success')
-            db.session.add(log_entry)
-            db.session.commit()
-            
-            status_tracker['sent'] += 1
-            
-            # PROGRESS BOTH
-            idx += 1
-            smtp_idx += 1
-            time.sleep(1) 
-
-        except Exception as e:
-            log(f" [FAIL] Error sending to {person.email}: {str(e)}")
-            try: server.close()
-            except: pass
-            
-            # Send failed - move pointer, retry SAME person with next SMTP
-            smtp_idx += 1
-            status_tracker['failed'] += 1
+            # Submit task to worker pool
+            executor.submit(
+                send_single_email, 
+                app_ctx, 
+                campaign_id, 
+                email, 
+                subject, 
+                html_body, 
+                current_smtp, 
+                status_tracker
+            )
 
     log(f"--- CAMPAIGN {campaign_id} FINISHED ---")
     return "COMPLETED"

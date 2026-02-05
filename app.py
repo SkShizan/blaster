@@ -11,6 +11,20 @@ app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///campaign.db'
 app.config['SECRET_KEY'] = 'dev-key-rika'
 db.init_app(app)
 
+# --- ADD THIS BLOCK ---
+from sqlalchemy import event
+with app.app_context():
+    if 'sqlite' in app.config['SQLALCHEMY_DATABASE_URI']:
+        try:
+            # Enable Write-Ahead Logging (WAL) for concurrency
+            db.session.execute(db.text("PRAGMA journal_mode=WAL;"))
+            db.session.execute(db.text("PRAGMA synchronous=NORMAL;"))
+            db.session.commit()
+            print(" [SYSTEM] SQLite WAL Mode Enabled (High Speed)")
+        except Exception as e:
+            print(f" [WARNING] Could not enable WAL mode: {e}")
+# ----------------------
+
 # Global Status Dictionary: { campaign_id: { 'is_running': False, 'total': 0 ... } }
 CAMPAIGN_STATUS = {}
 

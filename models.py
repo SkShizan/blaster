@@ -1,6 +1,7 @@
 # models.py
 from datetime import datetime
 from flask_sqlalchemy import SQLAlchemy
+import uuid
 
 db = SQLAlchemy()
 
@@ -39,6 +40,15 @@ class Recipient(db.Model):
     email = db.Column(db.String(100))
     status = db.Column(db.String(20), default='pending') 
 
+    tracking_id = db.Column(db.String(36), default=lambda: str(uuid.uuid4()), unique=True)
+    
+    is_opened = db.Column(db.Boolean, default=False)
+    opened_at = db.Column(db.DateTime, nullable=True)
+    
+    is_clicked = db.Column(db.Boolean, default=False)
+    clicked_at = db.Column(db.DateTime, nullable=True)
+    open_confidence = db.Column(db.String(300))
+    
 class CampaignLog(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     # Optional: Link log to campaign too if needed, but for now simple logging is okay

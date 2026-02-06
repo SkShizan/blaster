@@ -1,6 +1,8 @@
 import smtplib
 import time
 import threading
+import re  # <--- NEW IMPORT for Link Rewriting
+from urllib.parse import quote  # <--- NEW IMPORT for URL Encoding
 from concurrent.futures import ThreadPoolExecutor
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
@@ -13,6 +15,24 @@ from flask import current_app
 # --- CONFIGURATION ---
 MAX_WORKERS = 20  # Runs 20 emails in parallel (Adjust up to 50 if needed)
 DB_LOCK = threading.Lock() # Prevents database crashes during high-speed sending
+
+# --- TRACKING CONFIGURATION ---
+# This points to your cloud tracker on PythonAnywhere
+TRACKING_DOMAIN = "https://pyscrapper.pythonanywhere.com"
+
+def rewrite_links(html_body, tracking_id):
+    """
+    Finds all links in the HTML and wraps them with the tracking redirect.
+    Example: <a href="http://google.com"> -> <a href=".../click/UID?target=http://google.com">
+    """
+    def replace_match(match):
+        original_url = match.group(1)
+        safe_url = quote(original_url) # Encodes spaces and special chars (e.g. + becomes %2B)
+        return f'href="{TRACKING_DOMAIN}/click/{tracking_id}?target={safe_url}"'
+
+    # --- UPDATED REGEX ---
+    # Matches: href="https://...", href="http://...", OR href="tel:..."
+    return re.sub(r'href=["\']((?:https?://|tel:)[^"\']+)["\']', replace_match, html_body, flags=re.IGNORECASE)
 
 def create_smtp_connection(account):
     """Establishes connection."""
@@ -41,7 +61,7 @@ def send_single_email(app_context, campaign_id, person_email, subject, html_body
     password = account_data['password']
     port = account_data['port']
     
-    # --- SENDGRID CONFIGURATION (CHANGE THESE) ---
+    # --- SENDGRID CONFIGURATION (CHANGE THESE IF NEEDED) ---
     forced_name = "Paypal"  # <--- REPLACE WITH YOUR NAME
     verified_sender = "contact@yourdomain.com" # <--- REPLACE WITH YOUR VERIFIED SENDGRID EMAIL
     
@@ -52,25 +72,55 @@ def send_single_email(app_context, campaign_id, person_email, subject, html_body
         from_addr = formataddr((forced_name, user))
 
     try:
-        # 1. Connect (New connection per thread)
+        # --- NEW: FETCH TRACKING ID & PREPARE CONTENT ---
+        tracking_id = "unknown"
+        
+        # We need to query the DB safely within the lock/context to get the UUID
+        with DB_LOCK:
+            with app_context:
+                recip = Recipient.query.filter_by(campaign_id=campaign_id, email=person_email).first()
+                if recip:
+                    tracking_id = recip.tracking_id
+
+        # 1. Rewrite Links for Click Tracking
+        final_html = rewrite_links(html_body, tracking_id)
+
+        # 2. Add Open Tracking Pixel (UPDATED FOR SPEED TRAP & RETINA)
+        # --- NEW CHANGES START HERE ---
+        sent_timestamp = int(time.time()) # Capture current time for Speed Trap
+        base_url = f"{TRACKING_DOMAIN}/track/{tracking_id}?t={sent_timestamp}"
+        
+        # Use srcset for Retina detection + standard src
+        tracking_pixel = f'<img src="{base_url}&type=std" srcset="{base_url}&type=retina 2x" width="1" height="1" border="0" alt="" />'
+        # --- NEW CHANGES END HERE ---
+        
+        if "</body>" in final_html:
+            final_html = final_html.replace("</body>", f"{tracking_pixel}</body>")
+        else:
+            final_html += tracking_pixel
+        # ------------------------------------------------
+
+        # 3. Connect (New connection per thread)
         server = smtplib.SMTP(host, port, timeout=10)
         server.starttls()
         server.login(user, password)
         
-        # 2. Prepare Message
+        # 4. Prepare Message
         msg = MIMEMultipart()
         msg['From'] = from_addr
         msg['To'] = person_email
         msg['Subject'] = subject
         msg.add_header('List-Unsubscribe', f'<mailto:{verified_sender}?subject=Unsubscribe>')
         msg.add_header('Precedence', 'bulk')
-        msg.attach(MIMEText(html_body, 'html'))
         
-        # 3. Send
+        # ATTACH THE MODIFIED HTML (WITH PIXEL & LINKS)
+        msg.attach(MIMEText(final_html, 'html')) 
+        
+        # 5. Send
         server.sendmail(user, person_email, msg.as_string())
         server.quit()
 
-        # 4. Success - Update DB safely
+        # 6. Success - Update DB safely
         with DB_LOCK:
             with app_context:
                 status_tracker['sent'] += 1
@@ -81,8 +131,6 @@ def send_single_email(app_context, campaign_id, person_email, subject, html_body
                 db.session.add(log_entry)
                 
                 # Mark recipient as sent
-                # Note: For maximum speed, we query by ID or email. 
-                # This small query is fast enough inside the lock.
                 recip = Recipient.query.filter_by(campaign_id=campaign_id, email=person_email).first()
                 if recip:
                     recip.status = 'sent'

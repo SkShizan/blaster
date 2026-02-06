@@ -5,13 +5,15 @@ from engine import send_bulk_campaign
 from utils import parse_smtp_csv, parse_recipient_csv, generate_remaining_report, LOG_BUFFER, log
 import threading
 import os
+import requests
+from datetime import datetime
 
 app = Flask(__name__)
 app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///campaign.db'
 app.config['SECRET_KEY'] = 'dev-key-rika'
 db.init_app(app)
 
-# --- ADD THIS BLOCK ---
+# --- WAL MODE (HIGH SPEED SQLITE) ---
 from sqlalchemy import event
 with app.app_context():
     if 'sqlite' in app.config['SQLALCHEMY_DATABASE_URI']:
@@ -23,9 +25,9 @@ with app.app_context():
             print(" [SYSTEM] SQLite WAL Mode Enabled (High Speed)")
         except Exception as e:
             print(f" [WARNING] Could not enable WAL mode: {e}")
-# ----------------------
+# ------------------------------------
 
-# Global Status Dictionary: { campaign_id: { 'is_running': False, 'total': 0 ... } }
+# Global Status Dictionary
 CAMPAIGN_STATUS = {}
 
 def get_campaign_status(campaign_id):
@@ -139,7 +141,6 @@ def pause_campaign(campaign_id):
 def run_campaign(campaign_id):
     campaign = Campaign.query.get_or_404(campaign_id)
     
-    # Capture form data. Note: sender_name is no longer passed to the engine.
     subject = request.form.get('subject')
     html_body = request.form.get('html_body')
     
@@ -156,7 +157,6 @@ def run_campaign(campaign_id):
 
     app_ctx = app.app_context()
     
-    # The background_worker signature no longer requires s_name
     def background_worker(ctx, cid, sub, body, stat):
         with ctx:
             send_bulk_campaign(cid, sub, body, stat)
@@ -168,7 +168,6 @@ def run_campaign(campaign_id):
                  c_ref.status = 'completed'
             db.session.commit()
 
-    # Thread call updated to remove sender_name
     thread = threading.Thread(target=background_worker, args=(app_ctx, campaign_id, subject, html_body, status))
     thread.start()
     
@@ -199,7 +198,75 @@ def clear_logs():
     LOG_BUFFER.clear()
     return jsonify({"status": "cleared"})
 
+# --- NEW: SYNC STATS ROUTE (UPDATED FOR ENTERPRISE TRACKING) ---
+TRACKING_API_URL = "https://pyscrapper.pythonanywhere.com/api/get_stats"
+
+@app.route('/campaign/<int:campaign_id>/sync_stats')
+def sync_stats(campaign_id):
+    try:
+        # 1. Fetch data from PythonAnywhere
+        response = requests.get(TRACKING_API_URL, timeout=10)
+        
+        if response.status_code == 200:
+            data = response.json()
+            
+            # Use Dictionaries now (Key: UUID, Value: Confidence String / User Agent)
+            opens_dict = data.get('opens', {})  
+            clicks_dict = data.get('clicks', {})
+            
+            updated_count = 0
+            
+            # 2. Update DB: Find recipients for this campaign
+            recipients = Recipient.query.filter_by(campaign_id=campaign_id).all()
+            
+            for r in recipients:
+                # --- CHECK OPENS ---
+                if r.tracking_id in opens_dict:
+                    # Always capture the latest confidence score (e.g. "HIGH (Human)")
+                    # This allows "upgrading" a Bot view to a Human view if they open it later.
+                    raw_score = opens_dict[r.tracking_id]
+                    r.open_confidence = raw_score
+                    
+                    if not r.is_opened:
+                        r.is_opened = True
+                        r.opened_at = datetime.utcnow()
+                        updated_count += 1
+                
+                # --- CHECK CLICKS ---
+                if r.tracking_id in clicks_dict:
+                    if not r.is_clicked:
+                        r.is_clicked = True
+                        r.clicked_at = datetime.utcnow()
+                        updated_count += 1
+                    
+                    # A click implies a 100% Human Open
+                    if not r.is_opened:
+                        r.is_opened = True
+                        r.opened_at = datetime.utcnow()
+                        r.open_confidence = "HIGH (Human) - Click Verified" 
+            
+            db.session.commit()
+            flash(f"Sync Complete! Updated {updated_count} records.", "success")
+        else:
+            flash("Could not connect to Tracking Server (Status != 200).", "warning")
+
+    except Exception as e:
+        flash(f"Sync Error: {str(e)}", "danger")
+
+    return redirect(url_for('campaign_monitor', campaign_id=campaign_id))
+
 if __name__ == '__main__':
     with app.app_context():
         db.create_all()
-    app.run(debug=True)
+    
+    # --- AUTO-OPEN BROWSER ---
+    import webbrowser
+    from threading import Timer
+
+    def open_browser():
+        webbrowser.open_new("http://127.0.0.1:5000")
+
+    Timer(1, open_browser).start()
+    
+    # Debug=False for production/EXE
+    app.run(debug=False)

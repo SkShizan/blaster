@@ -11,9 +11,18 @@
             font-family: 'Consolas', 'Monaco', 'Courier New', monospace;
             padding: 20px;
             border-radius: 8px;
-            height: 70vh; /* Reduced height to make room for controls */
+            height: 60vh;
             overflow-y: auto;
             white-space: pre-wrap;
+            border: 1px solid #30363d;
+        }
+
+        .stat-card {
+            background-color: #1f2937;
+            border: 1px solid #374151;
+            padding: 15px;
+            border-radius: 8px;
+            text-align: center;
         }
 
         .log-entry {
@@ -34,40 +43,173 @@
     </style>
 </head>
 
-<body class="bg-gray-900 p-10 h-screen">
+<body class="bg-gray-900 p-10 h-screen text-gray-100">
 
     <div class="max-w-6xl mx-auto">
-        <div class="flex justify-between items-center mb-4 text-white">
-            <h1 class="text-2xl font-bold">📡 Live Campaign Console</h1>
+
+        <div class="flex justify-between items-center mb-6">
+            <div>
+                <h1 class="text-3xl font-bold text-white">📡 {{ campaign.name }}</h1>
+                <p class="text-gray-400 text-sm">Campaign ID: {{ campaign.id }} | Status: <span
+                        class="uppercase font-semibold text-blue-400">{{ campaign.status }}</span></p>
+            </div>
+
             <div class="flex gap-2">
-                <div id="control-buttons">
-                    {% if campaign.status == 'running' %}
-                    <form action="{{ url_for('pause_campaign', campaign_id=campaign.id) }}" method="POST" class="inline">
-                        <button type="submit" class="bg-yellow-600 hover:bg-yellow-700 text-white px-4 py-2 rounded">
-                            ⏸ Pause
-                        </button>
-                    </form>
-                    {% elif campaign.status == 'paused' %}
-                    <form action="{{ url_for('run_campaign', campaign_id=campaign.id) }}" method="POST" class="inline">
-                        <input type="hidden" name="subject" value="Resuming..."> 
-                        <button type="submit" class="bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded">
-                            🚀 Resume
-                        </button>
-                    </form>
-                    {% endif %}
-                </div>
+                <a href="{{ url_for('sync_stats', campaign_id=campaign.id) }}"
+                    class="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded flex items-center shadow-lg transition">
+                    🔄 Sync Stats
+                </a>
+
+                {% if campaign.status == 'running' %}
+                <form action="{{ url_for('pause_campaign', campaign_id=campaign.id) }}" method="POST" class="inline">
+                    <button type="submit"
+                        class="bg-yellow-600 hover:bg-yellow-700 text-white px-4 py-2 rounded shadow-lg">
+                        ⏸ Pause
+                    </button>
+                </form>
+                {% elif campaign.status == 'paused' %}
+                <form action="{{ url_for('run_campaign', campaign_id=campaign.id) }}" method="POST" class="inline">
+                    <input type="hidden" name="subject" value="Resuming...">
+                    <button type="submit"
+                        class="bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded shadow-lg">
+                        🚀 Resume
+                    </button>
+                </form>
+                {% endif %}
 
                 <a href="{{ url_for('campaign_setup', campaign_id=campaign.id) }}"
-                    class="bg-gray-700 hover:bg-gray-600 text-white px-4 py-2 rounded">Back to Setup</a>
-                <button onclick="clearLogs()" class="bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded">Clear
-                    Console</button>
+                    class="bg-gray-700 hover:bg-gray-600 text-white px-4 py-2 rounded shadow-lg">Back</a>
+
+                <button onclick="clearLogs()"
+                    class="bg-red-900 hover:bg-red-800 text-red-100 px-4 py-2 rounded shadow-lg">
+                    Clear Logs
+                </button>
             </div>
         </div>
 
-        <div id="terminal" class="terminal shadow-lg">
+        {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+        <div class="mb-6">
+            {% for category, message in messages %}
+            <div
+                class="p-4 rounded shadow-md text-white 
+                    {% if category == 'success' %}bg-green-600{% elif category == 'danger' %}bg-red-600{% else %}bg-blue-600{% endif %}">
+                {{ message }}
+            </div>
+            {% endfor %}
+        </div>
+        {% endif %}
+        {% endwith %}
+
+        <div class="grid grid-cols-4 gap-4 mb-6">
+            <div class="stat-card">
+                <div class="text-gray-400 text-xs uppercase tracking-wider">Total Targets</div>
+                <div class="text-2xl font-bold text-white">{{ campaign.recipients|length }}</div>
+            </div>
+            <div class="stat-card">
+                <div class="text-gray-400 text-xs uppercase tracking-wider">Sent</div>
+                <div class="text-2xl font-bold text-green-400">
+                    {{ campaign.recipients|selectattr('status', 'equalto', 'sent')|list|length }}
+                </div>
+            </div>
+            <div class="stat-card ring-2 ring-indigo-500">
+                <div class="text-indigo-300 text-xs uppercase tracking-wider font-bold">Opens (Unique)</div>
+                <div class="text-3xl font-bold text-white">
+                    {{ campaign.recipients|selectattr('is_opened', 'equalto', True)|list|length }}
+                </div>
+            </div>
+            <div class="stat-card ring-2 ring-pink-500">
+                <div class="text-pink-300 text-xs uppercase tracking-wider font-bold">Clicks (Unique)</div>
+                <div class="text-3xl font-bold text-white">
+                    {{ campaign.recipients|selectattr('is_clicked', 'equalto', True)|list|length }}
+                </div>
+            </div>
+        </div>
+
+        <div id="terminal" class="terminal shadow-2xl">
             <div id="logs-container">
                 <span class="text-gray-500">Waiting for logs...</span>
             </div>
+        </div>
+    </div>
+
+    <div class="mt-8 bg-gray-800 rounded-lg shadow-lg overflow-hidden border border-gray-700 max-w-6xl mx-auto">
+        <div class="p-4 bg-gray-700 border-b border-gray-600 flex justify-between items-center">
+            <h3 class="text-xl font-bold text-white">📋 Recipient Details</h3>
+            <span class="text-sm text-gray-400">Hover over icons for confidence score</span>
+        </div>
+
+        <div class="overflow-x-auto max-h-96 overflow-y-auto">
+            <table class="w-full text-left border-collapse">
+                <thead>
+                    <tr class="text-gray-400 border-b border-gray-600 bg-gray-900">
+                        <th class="p-3 text-sm font-semibold">Email</th>
+                        <th class="p-3 text-sm font-semibold">Status</th>
+                        <th class="p-3 text-sm font-semibold text-center">👁️ Open Quality</th>
+                        <th class="p-3 text-sm font-semibold text-center">👆 Clicked</th>
+                        <th class="p-3 text-sm font-semibold">Time (UTC)</th>
+                    </tr>
+                </thead>
+                <tbody class="text-gray-300">
+                    {% for r in campaign.recipients %}
+                    <tr class="border-b border-gray-700 hover:bg-gray-750 transition">
+                        <td class="p-3 font-mono text-sm">{{ r.email }}</td>
+
+                        <td class="p-3">
+                            {% if r.status == 'sent' %}
+                            <span class="bg-green-900 text-green-200 text-xs px-2 py-1 rounded">Sent</span>
+                            {% elif r.status == 'failed' %}
+                            <span class="bg-red-900 text-red-200 text-xs px-2 py-1 rounded">Failed</span>
+                            {% else %}
+                            <span class="bg-gray-600 text-gray-200 text-xs px-2 py-1 rounded">Pending</span>
+                            {% endif %}
+                        </td>
+
+                        <td class="p-3 text-center">
+                            {% if r.is_opened %}
+                            {% if 'LOW' in (r.open_confidence or '') %}
+                            <div class="group relative inline-block cursor-help">
+                                <span class="text-yellow-500 font-bold text-xl">✔</span>
+                                <div
+                                    class="hidden group-hover:block absolute bottom-full left-1/2 transform -translate-x-1/2 bg-gray-900 text-xs text-yellow-200 p-2 rounded w-48 z-10 border border-yellow-700 shadow-xl mb-2">
+                                    {{ r.open_confidence }}
+                                </div>
+                            </div>
+                            {% else %}
+                            <div class="group relative inline-block cursor-help">
+                                <span class="text-green-400 font-bold text-xl">✓</span>
+                                <div
+                                    class="hidden group-hover:block absolute bottom-full left-1/2 transform -translate-x-1/2 bg-gray-900 text-xs text-green-200 p-2 rounded w-48 z-10 border border-green-700 shadow-xl mb-2">
+                                    {{ r.open_confidence }}
+                                </div>
+                            </div>
+                            {% endif %}
+                            {% else %}
+                            <span class="text-gray-600">-</span>
+                            {% endif %}
+                        </td>
+
+                        <td class="p-3 text-center">
+                            {% if r.is_clicked %}
+                            <span class="text-blue-400 font-bold text-lg">✓</span>
+                            {% else %}
+                            <span class="text-gray-600">-</span>
+                            {% endif %}
+                        </td>
+
+                        <td class="p-3 text-xs text-gray-400">
+                            {% if r.clicked_at %}
+                            Click: {{ r.clicked_at.strftime('%H:%M:%S') }}
+                            {% elif r.opened_at %}
+                            Open: {{ r.opened_at.strftime('%H:%M:%S') }}
+                            {% else %}
+                            --
+                            {% endif %}
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
         </div>
     </div>
 
@@ -88,7 +230,7 @@
                     let cssClass = 'text-gray-300';
                     if (line.includes('[FAIL]') || line.includes('[ERROR]') || line.includes('[CRITICAL]')) cssClass = 'log-error';
                     else if (line.includes('[SUCCESS]') || line.includes('[OK]') || line.includes('SENT OK')) cssClass = 'log-success';
-                    else if (line.includes('[ROTATE]') || line.includes('[RESET]')) cssClass = 'log-rotate';
+                    else if (line.includes('[STOP]')) cssClass = 'log-rotate';
 
                     html += `<div class="log-entry ${cssClass}">${line}</div>`;
                 });
@@ -100,7 +242,7 @@
                 console.error("Failed to fetch logs", err);
             }
 
-            setTimeout(fetchLogs, 1000); // Poll every 1s
+            setTimeout(fetchLogs, 1000);
         }
 
         function clearLogs() {
